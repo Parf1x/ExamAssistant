@@ -1,22 +1,4 @@
 services:
-  postgres:
-    image: postgres:16-alpine
-    container_name: exam_postgres
-    restart: unless-stopped
-    environment:
-      POSTGRES_USER: exam_user
-      POSTGRES_PASSWORD: exam_password
-      POSTGRES_DB: exam_assistant
-    ports:
-      - "5432:5432"
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U exam_user -d exam_assistant"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-
   rabbitmq:
     image: rabbitmq:3-management-alpine
     container_name: exam_rabbitmq
@@ -25,13 +7,24 @@ services:
       RABBITMQ_DEFAULT_USER: exam_user
       RABBITMQ_DEFAULT_PASS: exam_password
     ports:
-      - "5672:5672"
-      - "15672:15672"
+      - "127.0.0.1:5672:5672"
+      - "127.0.0.1:15672:15672"
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 5s
       timeout: 5s
       retries: 10
+
+  mongodb:
+    image: mongo:7.0
+    restart: unless-stopped
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok || quit(1)"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
 
   bot:
     build: .
@@ -39,7 +32,7 @@ services:
     command: python -m bot.main
     env_file: .env
     depends_on:
-      postgres:
+      mongodb:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
@@ -51,11 +44,11 @@ services:
     command: python -m worker.main
     env_file: .env
     depends_on:
-      postgres:
+      mongodb:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
     restart: unless-stopped
 
 volumes:
-  postgres_data:
+  mongo_data:

@@ -1,3 +1,4 @@
+from database import documents as store
 
 import json
 from io import BytesIO
@@ -12,10 +13,8 @@ from aiogram.types import (
     InlineKeyboardMarkup,
     InlineKeyboardButton,
 )
-from sqlalchemy import select
 
-from database.db import SessionFactory
-from database.models import Subject, Topic, Quiz, QuizQuestion
+from database.documents import list_quizzes, save_quiz
 from config import settings
 
 
@@ -42,14 +41,7 @@ def is_admin(user_id: int) -> bool:
 
 @router.callback_query(F.data == "subjects")
 async def show_catalog(callback: CallbackQuery):
-    async with SessionFactory() as session:
-        subjects = (
-            await session.scalars(
-                select(Subject)
-                .where(Subject.is_active.is_(True))
-                .order_by(Subject.title)
-            )
-        ).all()
+    subjects = await store.subjects()
 
     rows = [
         [InlineKeyboardButton(
@@ -81,28 +73,9 @@ async def show_catalog(callback: CallbackQuery):
 async def subject_details(callback: CallbackQuery):
     subject_id = int(callback.data.split(":", 1)[1])
 
-    async with SessionFactory() as session:
-        subject = await session.get(Subject, subject_id)
-
-        if subject:
-            topics = (
-                await session.scalars(
-                    select(Topic)
-                    .where(Topic.subject_id == subject_id)
-                    .order_by(Topic.id)
-                )
-            ).all()
-
-            quizzes = (
-                await session.scalars(
-                    select(Quiz)
-                    .where(Quiz.subject_id == subject_id)
-                    .order_by(Quiz.id)
-                )
-            ).all()
-        else:
-            topics = []
-            quizzes = []
+    subject = await store.subject(subject_id)
+    topics = await store.topics(subject_id)
+    quizzes = await list_quizzes(subject_id)
 
     if not subject or not subject.is_active:
         await callback.answer("Предмет не найден", show_alert=True)
@@ -126,8 +99,8 @@ async def subject_details(callback: CallbackQuery):
     for quiz in quizzes:
         rows.append([
             InlineKeyboardButton(
-                text=f"📝 {quiz.title[:55]}",
-                callback_data=f"quizdb:{quiz.id}"
+                text=f"📝 {quiz['title'][:55]}",
+                callback_data=f"quizdb:{quiz['_id']}"
             )
         ])
 
@@ -165,9 +138,8 @@ async def subject_details(callback: CallbackQuery):
 async def show_topic(callback: CallbackQuery):
     topic_id = int(callback.data.split(":", 1)[1])
 
-    async with SessionFactory() as session:
-        topic = await session.get(Topic, topic_id)
-        subject = await session.get(Subject, topic.subject_id) if topic else None
+    topic = await store.topic(topic_id)
+    subject = await store.subject(topic.subject_id) if topic else None
 
     if not topic or not subject:
         await callback.answer("Материал не найден", show_alert=True)
@@ -205,22 +177,9 @@ async def add_subject(message: Message):
         )
         return
 
-    async with SessionFactory() as session:
-        existing = await session.scalar(
-            select(Subject).where(Subject.title.ilike(title))
-        )
-
-        if existing:
-            await message.answer("Такой предмет уже существует.")
-            return
-
-        session.add(
-            Subject(
-                title=title,
-                description="Добавлено администратором."
-            )
-        )
-        await session.commit()
+    if not await store.add_subject(title):
+        await message.answer("Такой предмет уже существует.")
+        return
 
     await message.answer(
         f"✅ Предмет «{title}» добавлен в каталог."
@@ -237,14 +196,7 @@ async def add_topic_command(message: Message, state: FSMContext):
         await message.answer("Эта команда доступна только администратору.")
         return
 
-    async with SessionFactory() as session:
-        subjects = (
-            await session.scalars(
-                select(Subject)
-                .where(Subject.is_active.is_(True))
-                .order_by(Subject.title)
-            )
-        ).all()
+    subjects = await store.subjects()
 
     if not subjects:
         await message.answer(
@@ -274,8 +226,7 @@ async def begin_add_topic(callback: CallbackQuery, state: FSMContext):
 
     subject_id = int(callback.data.rsplit(":", 1)[1])
 
-    async with SessionFactory() as session:
-        subject = await session.get(Subject, subject_id)
+    subject = await store.subject(subject_id)
 
     if not subject:
         await callback.answer("Предмет не найден", show_alert=True)
@@ -333,15 +284,7 @@ async def receive_topic_content(message: Message, state: FSMContext):
 
     data = await state.get_data()
 
-    async with SessionFactory() as session:
-        session.add(
-            Topic(
-                subject_id=data["subject_id"],
-                title=data["topic_title"],
-                content=content
-            )
-        )
-        await session.commit()
+    await store.add_topic(data["subject_id"], data["topic_title"], content)
 
     await state.clear()
 
@@ -363,14 +306,7 @@ async def import_quiz_command(message: Message, state: FSMContext):
 
     await state.clear()
 
-    async with SessionFactory() as session:
-        subjects = (
-            await session.scalars(
-                select(Subject)
-                .where(Subject.is_active.is_(True))
-                .order_by(Subject.title)
-            )
-        ).all()
+    subjects = await store.subjects()
 
     if not subjects:
         await message.answer("В каталоге пока нет предметов.")
@@ -401,8 +337,7 @@ async def select_quiz_subject(
 
     subject_id = int(callback.data.rsplit(":", 1)[1])
 
-    async with SessionFactory() as session:
-        subject = await session.get(Subject, subject_id)
+    subject = await store.subject(subject_id)
 
     if not subject or not subject.is_active:
         await callback.answer("Предмет не найден.", show_alert=True)
@@ -492,34 +427,13 @@ async def receive_quiz_file(message: Message, state: FSMContext):
     state_data = await state.get_data()
 
     try:
-        async with SessionFactory() as session:
-            subject = await session.get(Subject, state_data["subject_id"])
+        subject = await store.subject(state_data["subject_id"])
+        if not subject:
+            await message.answer("Предмет больше недоступен.")
+            await state.clear()
+            return
 
-            if not subject or not subject.is_active:
-                await message.answer("Предмет больше недоступен.")
-                await state.clear()
-                return
-
-            quiz = Quiz(
-                subject_id=subject.id,
-                title=title.strip(),
-                description=description.strip()
-            )
-
-            session.add(quiz)
-            await session.flush()
-
-            for question in questions:
-                session.add(
-                    QuizQuestion(
-                        quiz_id=quiz.id,
-                        text=question["text"].strip(),
-                        answers=question["answers"],
-                        correct=question["correct"]
-                    )
-                )
-
-            await session.commit()
+        await save_quiz(subject.id, title, description, questions)
 
     except Exception:
         await message.answer(

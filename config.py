@@ -2,8 +2,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     bot_token: str
-    database_url: str
     rabbitmq_url: str
+    mongodb_url: str = "mongodb://mongodb:27017/exam_assistant"
     admin_ids: str = ""
 
     @property

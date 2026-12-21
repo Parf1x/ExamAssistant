@@ -1,3 +1,4 @@
+from database import documents as store
 
 import json
 import random
@@ -13,10 +14,7 @@ from aiogram.types import (
     InlineKeyboardMarkup,
     InlineKeyboardButton
 )
-from sqlalchemy import select
 
-from database.db import SessionFactory
-from database.models import Subject, Flashcard, FlashcardProgress
 from config import settings
 
 
@@ -43,14 +41,7 @@ async def import_cards(message: Message, state: FSMContext):
 
     await state.clear()
 
-    async with SessionFactory() as session:
-        subjects = (
-            await session.scalars(
-                select(Subject)
-                .where(Subject.is_active.is_(True))
-                .order_by(Subject.title)
-            )
-        ).all()
+    subjects = await store.subjects()
 
     if not subjects:
         await message.answer("Предметы не найдены.")
@@ -78,8 +69,7 @@ async def select_cards_subject(callback: CallbackQuery, state: FSMContext):
 
     subject_id = int(callback.data.split(":")[1])
 
-    async with SessionFactory() as session:
-        subject = await session.get(Subject, subject_id)
+    subject = await store.subject(subject_id)
 
     if not subject or not subject.is_active:
         await callback.answer("Предмет не найден.", show_alert=True)
@@ -148,25 +138,13 @@ async def receive_cards_file(message: Message, state: FSMContext):
 
     data_state = await state.get_data()
 
-    async with SessionFactory() as session:
-        subject = await session.get(Subject, data_state["subject_id"])
-
-        if not subject or not subject.is_active:
-            await message.answer("Предмет недоступен.")
-            await state.clear()
-            return
-
-        for card in cards:
-            session.add(
-                Flashcard(
-                    subject_id=subject.id,
-                    question=card["question"].strip(),
-                    answer=card["answer"].strip()
-                )
-            )
-
-        await session.commit()
-        subject_title = subject.title
+    subject = await store.subject(data_state["subject_id"])
+    if not subject:
+        await message.answer("Предмет недоступен.")
+        await state.clear()
+        return
+    await store.add_cards(subject.id, cards)
+    subject_title = subject.title
 
     await state.clear()
 
@@ -183,14 +161,7 @@ async def receive_cards_file(message: Message, state: FSMContext):
 
 @router.callback_query(F.data == "flashcards")
 async def show_flashcard_subjects(callback: CallbackQuery):
-    async with SessionFactory() as session:
-        subjects = (
-            await session.scalars(
-                select(Subject)
-                .where(Subject.is_active.is_(True))
-                .order_by(Subject.title)
-            )
-        ).all()
+    subjects = await store.subjects()
 
     rows = [
         [InlineKeyboardButton(
@@ -218,27 +189,8 @@ async def show_flashcard_subjects(callback: CallbackQuery):
 async def open_flashcards(callback: CallbackQuery):
     subject_id = int(callback.data.split(":")[1])
 
-    async with SessionFactory() as session:
-        subject = await session.get(Subject, subject_id)
-
-        cards = (
-            await session.scalars(
-                select(Flashcard)
-                .where(Flashcard.subject_id == subject_id)
-            )
-        ).all()
-
-        progress = (
-            await session.scalars(
-                select(FlashcardProgress)
-                .where(
-                    FlashcardProgress.telegram_id == callback.from_user.id,
-                    FlashcardProgress.known.is_(False)
-                )
-            )
-        ).all()
-
-        repeat_ids = {item.flashcard_id for item in progress}
+    subject = await store.subject(subject_id)
+    cards, repeat_ids = await store.cards_for(subject_id, callback.from_user.id)
 
     if not subject or not subject.is_active:
         await callback.answer("Предмет не найден.", show_alert=True)
@@ -337,25 +289,7 @@ async def reveal_card(callback: CallbackQuery):
 
 
 async def save_card_progress(user_id: int, card_id: int, known: bool):
-    async with SessionFactory() as session:
-        progress = await session.scalar(
-            select(FlashcardProgress).where(
-                FlashcardProgress.telegram_id == user_id,
-                FlashcardProgress.flashcard_id == card_id
-            )
-        )
-
-        if progress is None:
-            progress = FlashcardProgress(
-                telegram_id=user_id,
-                flashcard_id=card_id,
-                known=known
-            )
-            session.add(progress)
-        else:
-            progress.known = known
-
-        await session.commit()
+    await store.set_progress(user_id, card_id, known)
 
 
 async def process_card(callback: CallbackQuery, known: bool):

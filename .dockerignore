@@ -1,0 +1,13 @@
+.env
+.env.*
+.git
+.idea
+.venv
+venv
+__pycache__
+*.pyc
+*.zip
+*.sql
+*.dump
+exambackup
+*.bson

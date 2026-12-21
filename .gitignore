@@ -24,3 +24,7 @@ rabbitmq_data/
 # Temporary files
 *.log
 .DS_Store
+
+*.dump
+*.bson
+exambackup/

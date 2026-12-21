@@ -1,3 +1,4 @@
+from uuid import uuid4
 import json
 import aio_pika
 from aio_pika import DeliveryMode, Message
@@ -12,6 +13,7 @@ async def publish_result(payload: dict) -> None:
         channel = await connection.channel()
         await channel.declare_queue(QUEUE_NAME, durable=True)
         message = Message(
+            message_id=str(uuid4()),
             body=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
             delivery_mode=DeliveryMode.PERSISTENT,
             content_type="application/json",

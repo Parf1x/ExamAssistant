@@ -1,8 +1,6 @@
+from database import documents as store
 from aiogram import Router, F
 from aiogram.types import CallbackQuery
-from sqlalchemy import select, func
-from database.db import SessionFactory
-from database.models import Attempt
 from bot.keyboards.main import main_menu, subjects_menu
 
 router = Router()
@@ -32,11 +30,7 @@ async def about(callback: CallbackQuery):
 
 @router.callback_query(F.data == "stats")
 async def stats(callback: CallbackQuery):
-    async with SessionFactory() as session:
-        count, avg_score = (await session.execute(
-            select(func.count(Attempt.id), func.avg(Attempt.percentage))
-            .where(Attempt.telegram_id == callback.from_user.id)
-        )).one()
+    count, avg_score = await store.stats(callback.from_user.id)
     average = round(avg_score or 0)
     await callback.message.edit_text(
         f"📊 Твоя статистика\n\nПройдено тестов: {count}\nСредний результат: {average}%",

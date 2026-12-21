@@ -1,13 +1,12 @@
+from database import documents as store
 
 import asyncio
 import random
 
 from aiogram import Router, F
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
-from sqlalchemy import select
+from database.documents import get_quiz
 
-from database.db import SessionFactory
-from database.models import Quiz, QuizQuestion, Subject
 from bot.keyboards.main import (
     answer_menu,
     main_menu,
@@ -136,28 +135,18 @@ async def process_answer(callback: CallbackQuery):
 async def open_exam_settings(callback: CallbackQuery):
     quiz_id = int(callback.data.split(":")[1])
 
-    async with SessionFactory() as session:
-        quiz = await session.get(Quiz, quiz_id)
-
-        if not quiz:
-            await callback.answer("Тест не найден.", show_alert=True)
-            return
-
-        questions = (
-            await session.scalars(
-                select(QuizQuestion)
-                .where(QuizQuestion.quiz_id == quiz_id)
-            )
-        ).all()
-
-        total = len(questions)
+    quiz = await get_quiz(quiz_id)
+    if quiz is None:
+        await callback.answer("Тест не найден.", show_alert=True)
+        return
+    total = len(quiz["questions"])
 
     if total == 0:
         await callback.answer("В тесте нет вопросов.", show_alert=True)
         return
 
     await callback.message.edit_text(
-        f"📝 {quiz.title}\n\n"
+        f"📝 {quiz['title']}\n\n"
         f"Всего вопросов: {total}\n\n"
         "Выбери количество вопросов для экзамена.\n"
         "Время прохождения: 10 минут.",
@@ -172,37 +161,17 @@ async def start_database_exam(callback: CallbackQuery):
     _, quiz_id, amount = callback.data.split(":")
     quiz_id = int(quiz_id)
 
-    async with SessionFactory() as session:
-        quiz = await session.get(Quiz, quiz_id)
-
-        if not quiz:
-            await callback.answer("Экзамен не найден.", show_alert=True)
-            return
-
-        subject = await session.get(Subject, quiz.subject_id)
-
-        questions = (
-            await session.scalars(
-                select(QuizQuestion)
-                .where(QuizQuestion.quiz_id == quiz_id)
-            )
-        ).all()
-
-        if not subject or not subject.is_active or not questions:
-            await callback.answer("Экзамен недоступен.", show_alert=True)
-            return
-
-        question_data = [
-            {
-                "text": q.text,
-                "answers": q.answers,
-                "correct": q.correct
-            }
-            for q in questions
-        ]
-
-        subject_title = subject.title
-        quiz_title = quiz.title
+    quiz = await get_quiz(quiz_id)
+    if not quiz or not quiz["questions"]:
+        await callback.answer("Экзамен недоступен.", show_alert=True)
+        return
+    subject = await store.subject(quiz["subject_id"])
+    if not subject:
+        await callback.answer("Предмет недоступен.", show_alert=True)
+        return
+    subject_title = subject.title
+    question_data = quiz["questions"]
+    quiz_title = quiz["title"]
 
     random.shuffle(question_data)
 
