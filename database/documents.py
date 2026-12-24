@@ -134,12 +134,40 @@ async def add_cards(sid, cards):
     await asyncio.to_thread(db.flashcards.insert_many, documents)
 
 
+
 async def cards_for(sid, uid):
     def fetch():
-        cards = [view(c) for c in db.flashcards.find({"subject_id": sid})]
-        repeats = db.flashcard_progress.distinct("flashcard_id", {"telegram_id": uid, "known": False})
+        # Получаем ID карточек, которые пользователь уже знает
+        known_ids = db.flashcard_progress.distinct(
+            "flashcard_id",
+            {
+                "telegram_id": uid,
+                "known": True
+            }
+        )
+
+        # Исключаем изученные карточки
+        cards = [
+            view(c)
+            for c in db.flashcards.find({
+                "subject_id": sid,
+                "_id": {"$nin": known_ids}
+            })
+        ]
+
+        # Карточки, которые пользователь хочет повторить
+        repeats = db.flashcard_progress.distinct(
+            "flashcard_id",
+            {
+                "telegram_id": uid,
+                "known": False
+            }
+        )
+
         return cards, set(repeats)
+
     return await asyncio.to_thread(fetch)
+
 
 
 async def set_progress(uid, cid, known):
